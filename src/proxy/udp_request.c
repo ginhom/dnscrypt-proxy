@@ -12,6 +12,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -37,11 +38,6 @@ udp_request_free(UDPRequest * const udp_request)
 {
     ProxyContext *proxy_context;
 
-    if (udp_request->sendto_retry_timer != NULL) {
-        free(event_get_callback_arg(udp_request->sendto_retry_timer));
-        event_free(udp_request->sendto_retry_timer);
-        udp_request->sendto_retry_timer = NULL;
-    }
     if (udp_request->timeout_timer != NULL) {
         event_free(udp_request->timeout_timer);
         udp_request->timeout_timer = NULL;
@@ -70,99 +66,21 @@ udp_request_kill(UDPRequest * const udp_request)
     udp_request_free(udp_request);
 }
 
-static int sendto_with_retry(SendtoWithRetryCtx * const ctx);
-
-static void
-sendto_with_retry_timer_cb(evutil_socket_t retry_timer_handle, short ev_flags,
-                           void * const ctx_)
-{
-    SendtoWithRetryCtx * const ctx = ctx_;
-
-    (void) ev_flags;
-    assert(retry_timer_handle ==
-           event_get_fd(ctx->udp_request->sendto_retry_timer));
-
-    DNSCRYPT_PROXY_REQUEST_UDP_RETRY(ctx->udp_request,
-                                     ctx->udp_request->retries);
-    sendto_with_retry(ctx);
-}
+static int udp_send(SendtoWithRetryCtx * const ctx);
 
 static int
-sendto_with_retry(SendtoWithRetryCtx * const ctx)
+udp_send(SendtoWithRetryCtx * const ctx)
 {
     void              (*cb)(UDPRequest *udp_request);
-    SendtoWithRetryCtx *ctx_cb;
     UDPRequest         *udp_request = ctx->udp_request;
-    int                 err;
-    _Bool               retriable;
 
-    if (sendto(ctx->handle, ctx->buffer, ctx->length, ctx->flags,
-               ctx->dest_addr, ctx->dest_len) == (ssize_t) ctx->length) {
-        cb = ctx->cb;
-        if (udp_request->sendto_retry_timer != NULL) {
-            assert(event_get_callback_arg(udp_request->sendto_retry_timer)
-                   == ctx);
-            free(ctx);
-            event_free(udp_request->sendto_retry_timer);
-            udp_request->sendto_retry_timer = NULL;
-        }
-        if (cb) {
-            cb(udp_request);
-        }
-        return 0;
+    (void) sendto(ctx->handle, ctx->buffer, ctx->length, ctx->flags,
+                  ctx->dest_addr, ctx->dest_len);
+    cb = ctx->cb;
+    if (cb) {
+        cb(udp_request);
     }
-
-    err = evutil_socket_geterror(udp_request->client_proxy_handle);
-    logger(udp_request->proxy_context, LOG_WARNING,
-           "sendto: [%s]", evutil_socket_error_to_string(err));
-    DNSCRYPT_PROXY_REQUEST_UDP_NETWORK_ERROR(udp_request);
-
-#ifdef _WIN32
-    retriable = (err == WSAENOBUFS ||
-                 err == WSAEWOULDBLOCK || err == WSAEINTR);
-#else
-    retriable = (err == ENOBUFS || err == ENOMEM ||
-                 err == EAGAIN || err == EINTR);
-#endif
-    if (retriable == 0) {
-        udp_request_kill(udp_request);
-        return -1;
-    }
-    COMPILER_ASSERT(DNS_QUERY_TIMEOUT < UCHAR_MAX);
-    if (++(udp_request->retries) > DNS_QUERY_TIMEOUT) {
-        udp_request_kill(udp_request);
-        return -1;
-    }
-    if (udp_request->sendto_retry_timer != NULL) {
-        ctx_cb = event_get_callback_arg(udp_request->sendto_retry_timer);
-        assert(ctx_cb != NULL);
-        assert(ctx_cb->udp_request == ctx->udp_request);
-        assert(ctx_cb->buffer == ctx->buffer);
-        assert(ctx_cb->cb == ctx->cb);
-    } else {
-        if ((ctx_cb = malloc(sizeof *ctx_cb)) == NULL) {
-            logger_error(udp_request->proxy_context, "malloc");
-            udp_request_kill(udp_request);
-            return -1;
-        }
-        if ((udp_request->sendto_retry_timer =
-             evtimer_new(udp_request->proxy_context->event_loop,
-                         sendto_with_retry_timer_cb, ctx_cb)) == NULL) {
-            free(ctx_cb);
-            udp_request_kill(udp_request);
-            return -1;
-        }
-        assert(ctx_cb ==
-               event_get_callback_arg(udp_request->sendto_retry_timer));
-        *ctx_cb = *ctx;
-    }
-    const struct timeval tv = {
-        .tv_sec = (time_t) UDP_DELAY_BETWEEN_RETRIES, .tv_usec = 0
-    };
-    evtimer_add(udp_request->sendto_retry_timer, &tv);
-    DNSCRYPT_PROXY_REQUEST_UDP_RETRY_SCHEDULED(udp_request,
-                                               udp_request->retries);
-    return -1;
+    return 0;
 }
 
 static void
@@ -194,7 +112,7 @@ resolver_to_proxy_cb(evutil_socket_t proxy_resolver_handle, short ev_flags,
     if (evutil_sockaddr_cmp((const struct sockaddr *) &resolver_sockaddr,
                             (const struct sockaddr *)
                             &proxy_context->resolver_sockaddr, 1) != 0) {
-        logger_noformat(proxy_context, LOG_WARNING,
+        logger_noformat(proxy_context, LOG_DEBUG,
                         "Received a resolver reply from a different resolver");
         return;
     }
@@ -237,6 +155,24 @@ resolver_to_proxy_cb(evutil_socket_t proxy_resolver_handle, short ev_flags,
     memset(udp_request->client_nonce, 0, sizeof udp_request->client_nonce);
     assert(uncurved_len <= dns_reply_len);
     dns_reply_len = uncurved_len;
+
+    assert(dns_reply_len >= DNS_HEADER_SIZE);
+    COMPILER_ASSERT(DNS_OFFSET_FLAGS < DNS_HEADER_SIZE);
+    if ((dns_reply[DNS_OFFSET_FLAGS] & DNS_FLAGS_TC) != 0) {
+        if (proxy_context->udp_current_max_size <
+            proxy_context->udp_max_size) {
+            COMPILER_ASSERT(DNS_MAX_PACKET_SIZE_UDP_NO_EDNS_SEND >=
+                            DNSCRYPT_BLOCK_SIZE);
+            if (proxy_context->udp_max_size -
+                proxy_context->udp_current_max_size > DNSCRYPT_BLOCK_SIZE) {
+                proxy_context->udp_current_max_size += DNSCRYPT_BLOCK_SIZE;
+            } else {
+                proxy_context->udp_current_max_size =
+                    proxy_context->udp_max_size;
+            }
+        }
+    }
+
 #ifdef PLUGINS
     const size_t max_reply_size_for_filter = sizeof dns_reply;
     DCPluginDNSPacket dcp_packet = {
@@ -263,7 +199,7 @@ resolver_to_proxy_cb(evutil_socket_t proxy_resolver_handle, short ev_flags,
     DNSCRYPT_PROXY_REQUEST_PLUGINS_POST_DONE(udp_request, dns_reply_len,
                                              max_reply_size_for_filter);
 #endif
-    sendto_with_retry(& (SendtoWithRetryCtx) {
+    udp_send(& (SendtoWithRetryCtx) {
        .udp_request = udp_request,
        .handle = udp_request->client_proxy_handle,
        .buffer = dns_reply,
@@ -285,7 +221,7 @@ proxy_client_send_truncated(UDPRequest * const udp_request,
     assert(dns_reply_len > DNS_OFFSET_FLAGS2);
     dns_reply[DNS_OFFSET_FLAGS] |= DNS_FLAGS_TC | DNS_FLAGS_QR;
     dns_reply[DNS_OFFSET_FLAGS2] |= DNS_FLAGS2_RA;
-    sendto_with_retry(& (SendtoWithRetryCtx) {
+    udp_send(& (SendtoWithRetryCtx) {
         .udp_request = udp_request,
         .handle = udp_request->client_proxy_handle,
         .buffer = dns_reply,
@@ -328,7 +264,10 @@ udp_tune(evutil_socket_t const handle)
                (void *) (int []) { UDP_BUFFER_SIZE }, sizeof (int));
     setsockopt(handle, SOL_SOCKET, SO_SNDBUFFORCE,
                (void *) (int []) { UDP_BUFFER_SIZE }, sizeof (int));
-#if defined(IP_MTU_DISCOVER) && defined(IP_PMTUDISC_DONT)
+#if defined(IP_PMTUDISC_OMIT)
+    setsockopt(handle, IPPROTO_IP, IP_MTU_DISCOVER,
+               (void *) (int []) { IP_PMTUDISC_OMIT }, sizeof (int));
+#elif defined(IP_MTU_DISCOVER) && defined(IP_PMTUDISC_DONT)
     setsockopt(handle, IPPROTO_IP, IP_MTU_DISCOVER,
                (void *) (int []) { IP_PMTUDISC_DONT }, sizeof (int));
 #elif defined(IP_DONTFRAG)
@@ -350,7 +289,7 @@ proxy_to_client_direct(UDPRequest * const udp_request,
                        const uint8_t * const dns_reply,
                        const size_t dns_reply_len)
 {
-    sendto_with_retry(& (SendtoWithRetryCtx) {
+    udp_send(& (SendtoWithRetryCtx) {
        .udp_request = udp_request,
        .handle = udp_request->client_proxy_handle,
        .buffer = dns_reply,
@@ -382,7 +321,6 @@ client_to_proxy_cb(evutil_socket_t client_proxy_handle, short ev_flags,
         return;
     }
     udp_request->proxy_context = proxy_context;
-    udp_request->sendto_retry_timer = NULL;
     udp_request->timeout_timer = NULL;
     udp_request->client_proxy_handle = client_proxy_handle;
     udp_request->client_sockaddr_len = sizeof udp_request->client_sockaddr;
@@ -428,8 +366,8 @@ client_to_proxy_cb(evutil_socket_t client_proxy_handle, short ev_flags,
     edns_add_section(proxy_context, dns_query, &dns_query_len,
                      sizeof dns_query, &request_edns_payload_size);
 
-    if (request_edns_payload_size < DNS_MAX_PACKET_SIZE_UDP_SEND) {
-        max_query_size = DNS_MAX_PACKET_SIZE_UDP_SEND;
+    if (request_edns_payload_size < DNS_MAX_PACKET_SIZE_UDP_NO_EDNS_SEND) {
+        max_query_size = DNS_MAX_PACKET_SIZE_UDP_NO_EDNS_SEND;
     } else {
         max_query_size = request_edns_payload_size;
     }
@@ -480,8 +418,9 @@ client_to_proxy_cb(evutil_socket_t client_proxy_handle, short ev_flags,
 #endif
     assert(SIZE_MAX - DNSCRYPT_MAX_PADDING - dnscrypt_query_header_size()
            > dns_query_len);
-    size_t max_len = dns_query_len + DNSCRYPT_MAX_PADDING +
-        dnscrypt_query_header_size();
+
+    size_t max_len;
+    max_len = proxy_context->udp_current_max_size;
     if (max_len > max_query_size) {
         max_len = max_query_size;
     }
@@ -512,7 +451,7 @@ client_to_proxy_cb(evutil_socket_t client_proxy_handle, short ev_flags,
         };
         evtimer_add(udp_request->timeout_timer, &tv);
     }
-    sendto_with_retry(& (SendtoWithRetryCtx) {
+    udp_send(& (SendtoWithRetryCtx) {
         .udp_request = udp_request,
         .handle = proxy_context->udp_proxy_resolver_handle,
         .buffer = dns_query,
@@ -538,25 +477,27 @@ udp_listener_kill_oldest_request(ProxyContext * const proxy_context)
 int
 udp_listener_bind(ProxyContext * const proxy_context)
 {
-    assert(proxy_context->udp_listener_handle == -1);
-    if ((proxy_context->udp_listener_handle = socket
-         (proxy_context->local_sockaddr.ss_family,
-             SOCK_DGRAM, IPPROTO_UDP)) == -1) {
-        logger(NULL, LOG_ERR, "Unable to create a socket (UDP)");
-        return -1;
+    if (proxy_context->udp_listener_handle == -1) {
+        if ((proxy_context->udp_listener_handle = socket
+             (proxy_context->local_sockaddr.ss_family,
+                 SOCK_DGRAM, IPPROTO_UDP)) == -1) {
+            logger_noformat(proxy_context, LOG_ERR,
+                            "Unable to create a socket (UDP)");
+            return -1;
+        }
+        if (bind(proxy_context->udp_listener_handle,
+                 (struct sockaddr *) &proxy_context->local_sockaddr,
+                 proxy_context->local_sockaddr_len) != 0) {
+            logger(NULL, LOG_ERR, "Unable to bind (UDP) [%s]",
+                   evutil_socket_error_to_string(evutil_socket_geterror(
+                       proxy_context->udp_listener_handle)));
+            evutil_closesocket(proxy_context->udp_listener_handle);
+            proxy_context->udp_listener_handle = -1;
+            return -1;
+        }
     }
     evutil_make_socket_closeonexec(proxy_context->udp_listener_handle);
     evutil_make_socket_nonblocking(proxy_context->udp_listener_handle);
-    if (bind(proxy_context->udp_listener_handle,
-             (struct sockaddr *) &proxy_context->local_sockaddr,
-             proxy_context->local_sockaddr_len) != 0) {
-        logger(NULL, LOG_ERR, "Unable to bind (UDP) [%s]",
-               evutil_socket_error_to_string
-               (evutil_socket_geterror(proxy_context->udp_listener_handle)));
-        evutil_closesocket(proxy_context->udp_listener_handle);
-        proxy_context->udp_listener_handle = -1;
-        return -1;
-    }
     udp_tune(proxy_context->udp_listener_handle);
 
     if ((proxy_context->udp_proxy_resolver_handle = socket

@@ -5,14 +5,14 @@
 #include <sys/types.h>
 
 #include <stdint.h>
+#include <time.h>
 
 #include <event2/event.h>
 #include <event2/listener.h>
+#include <sodium.h>
 
 #include "app.h"
 #include "cert.h"
-#include "crypto_box.h"
-#include "crypto_sign_ed25519.h"
 #include "dnscrypt_client.h"
 #include "queue.h"
 
@@ -21,12 +21,12 @@
 #endif
 
 #define DNS_MAX_PACKET_SIZE_UDP_RECV (65536U - 20U - 8U)
-#define DNS_MAX_PACKET_SIZE_UDP_SEND 512U
+#define DNS_MAX_PACKET_SIZE_UDP_NO_EDNS_SEND 512U
 
-#if DNS_MAX_PACKET_SIZE_UDP_RECV > DNS_MAX_PACKET_SIZE_UDP_SEND
+#if DNS_MAX_PACKET_SIZE_UDP_RECV > DNS_MAX_PACKET_SIZE_UDP_NO_EDNS_SEND
 # define DNS_MAX_PACKET_SIZE_UDP DNS_MAX_PACKET_SIZE_UDP_RECV
 #else
-# define DNS_MAX_PACKET_SIZE_UDP DNS_MAX_PACKET_SIZE_UDP_SEND
+# define DNS_MAX_PACKET_SIZE_UDP DNS_MAX_PACKET_SIZE_UDP_NO_EDNS_SEND
 #endif
 
 #ifndef DNS_DEFAULT_STANDARD_DNS_PORT
@@ -37,6 +37,18 @@
 #endif
 #ifndef DNS_DEFAULT_RESOLVER_PORT
 # define DNS_DEFAULT_RESOLVER_PORT "443"
+#endif
+
+#ifndef DEFAULT_RESOLVERS_LIST
+# ifdef _WIN32
+#  define DEFAULT_RESOLVERS_LIST "dnscrypt-resolvers.csv"
+# else
+#  define DEFAULT_RESOLVERS_LIST PKGDATADIR "/dnscrypt-resolvers.csv"
+# endif
+#endif
+
+#ifndef DEFAULT_RESOLVER_NAME
+# define DEFAULT_RESOLVER_NAME NULL
 #endif
 
 #define DNS_HEADER_SIZE  12U
@@ -61,6 +73,12 @@
 
 #define DNS_DEFAULT_EDNS_PAYLOAD_SIZE 1252U
 
+#define DNSCRYPT_PROTOCOL_VERSIONS "2"
+
+#define DNSCRYPT_EXIT_CERT_NOCERTS 2
+#define DNSCRYPT_EXIT_CERT_TIMEOUT 3
+#define DNSCRYPT_EXIT_CERT_MARGIN  4
+
 typedef TAILQ_HEAD(TCPRequestQueue_, TCPRequest_) TCPRequestQueue;
 typedef TAILQ_HEAD(UDPRequestQueue_, UDPRequest_) UDPRequestQueue;
 
@@ -81,6 +99,8 @@ typedef struct ProxyContext_ {
     const char              *pid_file;
     const char              *provider_name;
     const char              *provider_publickey_s;
+    const char              *resolvers_list;
+    const char              *resolver_name;
     const char              *resolver_ip;
     struct evconnlistener   *tcp_conn_listener;
     struct event            *tcp_accept_timer;
@@ -90,18 +110,24 @@ typedef struct ProxyContext_ {
     ev_socklen_t             local_sockaddr_len;
     ev_socklen_t             resolver_sockaddr_len;
     size_t                   edns_payload_size;
+    size_t                   udp_current_max_size;
+    size_t                   udp_max_size;
+    evutil_socket_t          tcp_listener_handle;
     evutil_socket_t          udp_listener_handle;
     evutil_socket_t          udp_proxy_resolver_handle;
 #ifndef _WIN32
     uid_t                    user_id;
     gid_t                    user_group;
 #endif
+    time_t                   test_cert_margin;
     unsigned int             connections_count;
     unsigned int             connections_count_max;
     int                      log_fd;
+    int                      max_log_level;
     _Bool                    daemonize;
     _Bool                    listeners_started;
     _Bool                    tcp_only;
+    _Bool                    test_only;
 } ProxyContext;
 
 int dnscrypt_proxy_start_listeners(ProxyContext * const proxy_context);

@@ -1,12 +1,12 @@
-AC_PREREQ([2.61])
-AC_INIT([dnscrypt-proxy],[1.2.1],[http://dnscrypt.org])
+AC_PREREQ([2.65])
+AC_INIT([dnscrypt-proxy],[1.4.3],[http://dnscrypt.org])
 AC_CONFIG_MACRO_DIR([m4])
 AC_CONFIG_AUX_DIR([libltdl/config])
 AC_CONFIG_SRCDIR([src/proxy/app.c])
 AC_CONFIG_HEADER([config.h])
-AC_CONFIG_SUBDIRS([src/libevent])
+AC_CONFIG_SUBDIRS([src/libevent-modified])
 AC_CANONICAL_HOST
-AM_INIT_AUTOMAKE([1.9 dist-bzip2 tar-ustar])
+AM_INIT_AUTOMAKE([1.9 dist-bzip2 tar-ustar gnu subdir-objects])
 AM_MAINTAINER_MODE
 AM_DEP_TRACK
 
@@ -15,64 +15,173 @@ ISODATE=`date +%Y-%m-%d`
 AC_SUBST(ISODATE)
 
 LX_CFLAGS=${CFLAGS-NONE}
-AC_PROG_CC_C99
-AC_USE_SYSTEM_EXTENSIONS
-CPPFLAGS="$CPPFLAGS -D_FORTIFY_SOURCE=2"
 
-AS_IF([test "$cross_compiling" != no],
-  AC_DEFINE(CROSS_COMPILING,,[define if you are cross-compiling])
+dnl Switches.
+
+AC_ARG_ENABLE(ssp,
+[AS_HELP_STRING(--disable-ssp,Do not compile with -fstack-protector)],
+[
+  AS_IF([test "x$enableval" = "xno"], [
+    enable_ssp="no"
+  ], [
+    enable_ssp="yes"
+  ])
+],
+[
+  enable_ssp="yes"
+])
+
+AC_ARG_ENABLE(pie,
+[AS_HELP_STRING(--disable-pie,Do not produce position independent executables)],
+ enable_pie=$enableval, enable_pie="maybe")
+
+AS_CASE([$host_os], [mingw*], [enable_pie="no"])
+
+AC_ARG_WITH(safecode,
+[AS_HELP_STRING(--with-safecode,For maintainers only - please do not use)],
+[AS_IF([test "x$withval" = "xyes"], [
+    AC_ARG_VAR([SAFECODE_HOME], [set to the safecode base directory])
+    : ${SAFECODE_HOME:=/opt/safecode}
+    LDFLAGS="$LDFLAGS -L${SAFECODE_HOME}/lib"
+    LIBS="$LIBS -lsc_dbg_rt -lpoolalloc_bitmap -lstdc++"
+    CFLAGS="$CFLAGS -fmemsafety"
+  ])
+])
+
+AC_ARG_ENABLE(debug,
+[AS_HELP_STRING(--enable-debug,For maintainers only - please do not use)],
+[
+  AS_IF([test "x$enableval" = "xyes"], [
+    AS_IF([test "x$LX_CFLAGS" = "xNONE"], [
+      nxflags=""
+      for flag in `echo $CFLAGS`; do
+        AS_CASE([$flag],
+          [-O*], [ ],
+          [-g*], [ ],
+          [*], [AS_VAR_APPEND([nxflags], [" $flag"])])
+      done
+      CFLAGS="$nxflags -O0 -g3"
+    ])
+    CPPFLAGS="$CPPFLAGS -DDEBUG=1"
+  ])
+])
+
+plugins=disabled
+AC_ARG_ENABLE(plugins,
+[AS_HELP_STRING(--enable-plugins,Enable support for plugins)],
+[
+	AS_IF([test "x$enableval" != "xno"], [
+		CPPFLAGS="$CPPFLAGS -DPLUGINS=1"
+		plugins=enabled
+	])
+])
+AM_CONDITIONAL(PLUGINS, test x$plugins = xenabled)
+
+relaxed_plugins_permissions=disabled
+AC_ARG_ENABLE(relaxed-plugins-permissions,
+[AS_HELP_STRING(--enable-relaxed-plugins-permissions,Allow loading plugins owned by other users)],
+[
+	AS_IF([test "x$enableval" != "xno"], [
+		CPPFLAGS="$CPPFLAGS -DRELAXED_PLUGINS_PERMISSIONS=1"
+		relaxed_plugins_permissions=enabled
+	])
+])
+AM_CONDITIONAL(RELAXED_PLUGINS_PERMISSIONS, test x$relaxed_plugins_permissions = xenabled)
+
+plugins_root=disabled
+AC_ARG_ENABLE(plugins-root,
+[AS_HELP_STRING(--enable-plugins-root,Only load plugins sitting in the default plugins directory)],
+[
+	AS_IF([test "x$enableval" != "xno"], [
+		CPPFLAGS="$CPPFLAGS -DENABLE_PLUGINS_ROOT=1"
+		plugins_root=enabled
+	])
+])
+AM_CONDITIONAL(ENABLE_PLUGINS_ROOT, test x$plugins_root = xenabled)
+
+AC_ARG_WITH([systemd],
+  AS_HELP_STRING([--with-systemd], [build with support for systemd])
 )
 
-AX_CHECK_COMPILE_FLAG([-fPIC], [
-  AX_CHECK_LINK_FLAG([-fPIC],
-    [CFLAGS="$CFLAGS -fPIC"]
+have_systemd=no
+AS_IF([test "x$with_systemd" = "xyes"], [
+  PKG_CHECK_MODULES([SYSTEMD], [libsystemd], [have_systemd=yes], [
+    PKG_CHECK_MODULES([SYSTEMD_DAEMON], [libsystemd-daemon], [have_systemd=yes], [have_systemd=no])
+  ])
+  AS_CASE([$with_systemd:$have_systemd],
+    [yes:no],
+      [AC_MSG_ERROR([systemd expected but libsystemd not found])],
+    [*:yes],
+       AC_DEFINE([HAVE_LIBSYSTEMD], [1], [Define if libsystemd is available])
   )
+])
+AM_CONDITIONAL([HAVE_SYSTEMD], [test "x$have_systemd" = "xyes"])
+
+AC_SUBST([MAINT])
+
+dnl Checks
+
+AC_PROG_CC_C99
+AC_USE_SYSTEM_EXTENSIONS
+
+AX_CHECK_COMPILE_FLAG([-D_FORTIFY_SOURCE=2],
+  [CPPFLAGS="$CPPFLAGS -D_FORTIFY_SOURCE=2"])
+
+AS_CASE([$host_os], [cygwin*|mingw*|msys|pw32*|cegcc*], [ ], [
+  AX_CHECK_COMPILE_FLAG([-fPIC], [
+    AX_CHECK_LINK_FLAG([-fPIC],
+      [CFLAGS="$CFLAGS -fPIC"]
+    )
+  ])
 ])
 
 AS_IF([test "$enable_pie" != "no"],[
   AX_CHECK_COMPILE_FLAG([-fPIE], [
-    AX_CHECK_LINK_FLAG([-fPIE],
-      [AX_CHECK_LINK_FLAG([-pie],
-        [CFLAGS="$CFLAGS -fPIE"
-         LDFLAGS="$LDFLAGS -pie"])
+    AX_CHECK_LINK_FLAG([-fPIE], [
+        AX_CHECK_LINK_FLAG([-Wl,-pie], [
+            CFLAGS="$CFLAGS -fPIE"
+            LDFLAGS="$LDFLAGS -Wl,-pie"
+        ], [
+            AX_CHECK_LINK_FLAG([-pie], [
+                CFLAGS="$CFLAGS -fPIE"
+                LDFLAGS="$LDFLAGS -pie"
+            ])
+        ])
     ])
   ])
 ])
 
-AX_CHECK_COMPILE_FLAG([-fcatch-undefined-c99-behavior],
-  [CFLAGS="$CFLAGS -fcatch-undefined-c99-behavior"],
-  [AX_CHECK_COMPILE_FLAG([-fwrapv], [CFLAGS="$CFLAGS -fwrapv"])]
-)
 AX_CHECK_COMPILE_FLAG([-fno-strict-aliasing], [CFLAGS="$CFLAGS -fno-strict-aliasing"])
-AX_CHECK_COMPILE_FLAG([-fno-strict-overflow], [CFLAGS="$CFLAGS -fno-strict-overflow"])
+AX_CHECK_COMPILE_FLAG([-fno-strict-overflow], [CFLAGS="$CFLAGS -fno-strict-overflow"], [
+  AX_CHECK_COMPILE_FLAG([-fwrapv], [CFLAGS="$CFLAGS -fwrapv"])
+])
 
-case $host_os in
-  cygwin* | mingw* | pw32* | cegcc*)
+AS_CASE([$host_os],
+  [cygwin* | mingw* | pw32* | cegcc*], [
     AX_CHECK_LINK_FLAG([-Wl,--dynamicbase], [LDFLAGS="$LDFLAGS -Wl,--dynamicbase"])
     AX_CHECK_LINK_FLAG([-Wl,--nxcompat], [LDFLAGS="$LDFLAGS -Wl,--nxcompat"])
-    AX_CHECK_COMPILE_FLAG([-fstack-protector-all], [
-      AX_CHECK_LINK_FLAG([-fstack-protector-all],
-        [CFLAGS="$CFLAGS -fstack-protector-all"]
-      )
-    ])
-  ;;
-  dragonfly*)
+  ])
+
+AS_IF([test "x$enable_ssp" != "xno"],[
+
+AS_CASE([$host_os],
+  [cygwin* | mingw* | pw32* | cegcc*], [ ],
+  [dragonfly*], [
     AX_CHECK_COMPILE_FLAG([-fstack-protector], [
       AX_CHECK_LINK_FLAG([-fstack-protector],
         [CFLAGS="$CFLAGS -fstack-protector"]
       )
     ])
-  ;;
-  *)
+  ],
+  [*], [
     AX_CHECK_COMPILE_FLAG([-fstack-protector-all], [
       AX_CHECK_LINK_FLAG([-fstack-protector-all],
         [CFLAGS="$CFLAGS -fstack-protector-all"]
       )
     ])
-  ;;
-esac
+  ])
+])
 
-AX_CHECK_COMPILE_FLAG([-Wbounded], [CFLAGS="$CFLAGS -Wbounded"])
 AX_CHECK_COMPILE_FLAG([-Winit-self], [CFLAGS="$CFLAGS -Winit-self"])
 AX_CHECK_COMPILE_FLAG([-Wwrite-strings], [CFLAGS="$CFLAGS -Wwrite-strings"])
 AX_CHECK_COMPILE_FLAG([-Wdiv-by-zero], [CFLAGS="$CFLAGS -Wdiv-by-zero"])
@@ -135,7 +244,7 @@ case $host_os in
     case $build_os in
       darwin*)
         AC_ARG_VAR([DTRACE], [path to dtrace if you have it])
-        AC_PATH_PROG([DTRACE], [dtrace])
+        AC_PATH_PROG([DTRACE], [dtrace], [], [$PATH:/usr/local/sbin:/usr/sbin])
       ;;
     esac
   ;;
@@ -146,6 +255,8 @@ AS_IF([test -n "$DTRACE"],[
   DTRACE="#"
   PROBES_SOURCE="probes_no_dtrace.h"
 ])
+
+AC_SUBST([PROBES_SOURCE])
 
 AS_IF([test -d /usr/local/include], [
   CPPFLAGS="$CPPFLAGS -I/usr/local/include"
@@ -161,32 +272,42 @@ AC_SYS_LARGEFILE
 AC_CHECK_HEADERS([sys/cdefs.h sys/feature_tests.h])
 AC_CHECK_HEADERS([execinfo.h paths.h pwd.h uuid/uuid.h])
 AC_CHECK_HEADERS([sandbox.h])
+AC_CHECK_HEADERS([ws2tcpip.h])
 
 dnl Checks for typedefs, structures, and compiler characteristics.
 
+AC_C_INLINE
 AC_C_BIGENDIAN
 AC_C_RESTRICT
 
 AC_CHECK_TYPE([in_port_t], , [AC_DEFINE(in_port_t, uint16_t,
 [in_port_t type])],
 [
+#include <sys/types.h>
 #ifdef HAVE_UNISTD_H
 # include <unistd.h>
 #endif
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
+#ifdef HAVE_WS2TCPIP_H
+# include <ws2tcpip.h>
+#else
+# include <sys/socket.h>
+# include <netinet/in.h>
+#endif
 ])
 
 AC_MSG_CHECKING([whether sin_len is defined])
 AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <sys/types.h>
 #include <stdio.h>
 #ifdef HAVE_UNISTD_H
 # include <unistd.h>
 #endif
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
+#ifdef HAVE_WS2TCPIP_H
+# include <ws2tcpip.h>
+#else
+# include <sys/socket.h>
+# include <netinet/in.h>
+#endif
 ]], [[
 do {
  struct sockaddr_in a;
@@ -194,19 +315,24 @@ do {
 } while(0)
 ]])],[
   AC_MSG_RESULT(yes)
-  AC_DEFINE(HAVE_SIN_LEN,,[define if you have sin_len])
+  AC_DEFINE(HAVE_SIN_LEN,[1],[define if you have sin_len])
 ],[
   AC_MSG_RESULT(no)
 ])
 
 AC_MSG_CHECKING([whether __ss_family is defined])
 AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <sys/types.h>
 #include <stdio.h>
 #ifdef HAVE_UNISTD_H
 # include <unistd.h>
 #endif
-#include <sys/types.h>
-#include <sys/socket.h>
+#ifdef HAVE_WS2TCPIP_H
+# include <ws2tcpip.h>
+#else
+# include <sys/socket.h>
+# include <netinet/in.h>
+#endif
 ]], [[
 do {
  struct sockaddr_storage a;
@@ -214,19 +340,24 @@ do {
 } while(0)
 ]])],[
   AC_MSG_RESULT(yes)
-  AC_DEFINE(HAVE___SS_FAMILY,,[define if you have __ss_family])
+  AC_DEFINE(HAVE___SS_FAMILY,[1],[define if you have __ss_family])
 ],[
   AC_MSG_RESULT(no)
 ])
 
 AC_MSG_CHECKING([whether ss_len is defined])
 AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <sys/types.h>
 #include <stdio.h>
 #ifdef HAVE_UNISTD_H
 # include <unistd.h>
 #endif
-#include <sys/types.h>
-#include <sys/socket.h>
+#ifdef HAVE_WS2TCPIP_H
+# include <ws2tcpip.h>
+#else
+# include <sys/socket.h>
+# include <netinet/in.h>
+#endif
 ]], [[
 do {
  struct sockaddr_storage a;
@@ -234,19 +365,24 @@ do {
 } while(0)
 ]])],[
   AC_MSG_RESULT(yes)
-  AC_DEFINE(HAVE_SS_LEN,,[define if you have ss_len])
+  AC_DEFINE(HAVE_SS_LEN,[1],[define if you have ss_len])
 ],[
   AC_MSG_RESULT(no)
 ])
 
 AC_MSG_CHECKING([whether __ss_len is defined])
 AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <sys/types.h>
 #include <stdio.h>
 #ifdef HAVE_UNISTD_H
 # include <unistd.h>
 #endif
-#include <sys/types.h>
-#include <sys/socket.h>
+#ifdef HAVE_WS2TCPIP_H
+# include <ws2tcpip.h>
+#else
+# include <sys/socket.h>
+# include <netinet/in.h>
+#endif
 ]], [[
 do {
  struct sockaddr_storage a;
@@ -254,7 +390,7 @@ do {
 } while(0)
 ]])],[
   AC_MSG_RESULT(yes)
-  AC_DEFINE(HAVE___SS_LEN,,[define if you have __ss_len])
+  AC_DEFINE(HAVE___SS_LEN,[1],[define if you have __ss_len])
 ],[
   AC_MSG_RESULT(no)
 ])
@@ -264,25 +400,31 @@ dnl Checks for library functions.
 AC_SEARCH_LIBS(pow, [m])
 AC_SEARCH_LIBS(dlopen, [dl])
 AC_SEARCH_LIBS(clock_gettime, [rt],
-  [AC_DEFINE(HAVE_CLOCK_GETTIME,,[define if you have clock_gettime()])])
+  [AC_DEFINE(HAVE_CLOCK_GETTIME,[1],[define if you have clock_gettime()])])
 
 AC_SEARCH_LIBS(backtrace, [execinfo],
-  [AC_DEFINE(HAVE_BACKTRACE,,[define if you have backtrace()])])
+  [AC_DEFINE(HAVE_BACKTRACE,[1],[define if you have backtrace()])])
 
 AC_SEARCH_LIBS(gethostbyname, [resolv nsl])
 AC_SEARCH_LIBS(recvfrom, [socket])
 AC_SEARCH_LIBS(kvm_open, [kvm])
+AC_SEARCH_LIBS(sodium_hex2bin, [sodium], [ ], AC_ERROR([libsodium >= 0.5.0 not found]))
 
 use_ldns=no
 AC_CHECK_HEADER([ldns/ldns.h], [
-  AC_CHECK_LIB(ldns, ldns_verify_trusted, [
-    AC_DEFINE(USE_LDNS,,[define to use the ldns library])
+  AC_CHECK_LIB(ldns, ldns_wire2pkt, [
+    AC_DEFINE(USE_LDNS,[1],[define to use the ldns library])
     LDNS_LIBS=-lldns
     use_ldns=yes
   ])
 ], [ ],
-[#include <stdlib.h>
- #include <stdint.h>])
+[#include <sys/types.h>
+ #include <stdlib.h>
+ #include <stdint.h>
+ #ifdef HAVE_WS2TCPIP_H
+ # include <ws2tcpip.h>
+ #endif
+])
 AM_CONDITIONAL(USE_LDNS, test x$use_ldns = xyes)
 AC_SUBST([LDNS_LIBS])
 
@@ -297,88 +439,8 @@ esac
 AC_CHECK_HEADER([CoreServices/CoreServices.h],
   [LIBS="$LIBS -framework CoreFoundation -framework CoreServices"])
 
-AC_CHECK_FUNCS([getpwnam sandbox_init setrlimit putc_unlocked])
-AC_CHECK_FUNCS([SecureZeroMemory])
-
-dnl Switches.
-
-AC_ARG_ENABLE(pie,
-[AS_HELP_STRING(--enable-pie,Produce position independent executables @<:@default=yes@:>@)],
- enable_pie=$enableval, enable_pie="maybe")
-
-AC_ARG_ENABLE(ssp,
-[AS_HELP_STRING(--disable-ssp,Don't compile with -fstack-protector)],
-[AS_IF([test "x$enableval" = "xno"], [
-    nxflags=""
-    for flag in `echo $CFLAGS`; do
-      case "$flag" in
-       -fstack-protector*) ;;
-        *) AS_VAR_APPEND([nxflags], [" $flag"]) ;;
-      esac
-    done
-    CFLAGS="$nxflags"
-  ])
-])
-
-plugins=disabled
-AC_ARG_ENABLE(plugins,
-[AS_HELP_STRING(--enable-plugins,Enable support for plugins - experimental)],
-[CPPFLAGS="$CPPFLAGS -DPLUGINS=1"
- plugins=enabled])
-AM_CONDITIONAL(PLUGINS, test x$plugins = xenabled)
-
-relaxed_plugins_permissions=disabled
-AC_ARG_ENABLE(relaxed-plugins-permissions,
-[AS_HELP_STRING(--enable-relaxed-plugins-permissions,Allow loading plugins owned by other users)],
-[CPPFLAGS="$CPPFLAGS -DRELAXED_PLUGINS_PERMISSIONS=1"
- relaxed_plugins_permissions=enabled])
-AM_CONDITIONAL(RELAXED_PLUGINS_PERMISSIONS, test x$relaxed_plugins_permissions = xenabled)
-
-plugins_root=disabled
-AC_ARG_ENABLE(plugins-root,
-[AS_HELP_STRING(--enable-plugins-root,Only load plugins sitting in the default plugins directory)],
-[CPPFLAGS="$CPPFLAGS -DENABLE_PLUGINS_ROOT=1"
- plugins_root=enabled])
-AM_CONDITIONAL(ENABLE_PLUGINS_ROOT, test x$plugins_root = xenabled)
-
-AC_ARG_ENABLE(blocking-random,
-[AS_HELP_STRING(--enable-blocking-random,Use /dev/random instead of /dev/urandom)],
-[AC_DEFINE([USE_BLOCKING_RANDOM], [], [Use blocking random])])
-
-AC_ARG_ENABLE(debug,
-[AS_HELP_STRING(--enable-debug,For maintainers only - please do not use)],
-[
-  AS_IF([test "x$LX_CFLAGS" = "xNONE"], [
-    nxflags=""
-    for flag in `echo $CFLAGS`; do
-      case "$flag" in
-        -O*) ;;
-        -g*) ;;
-        *) AS_VAR_APPEND([nxflags], [" $flag"]) ;;
-      esac
-    done
-    CFLAGS="$nxflags -O0 -g3"
-  ])
-  CPPFLAGS="$CPPFLAGS -DDEBUG=1"
-])
-
-AC_ARG_WITH(safecode,
-[AS_HELP_STRING(--with-safecode,For maintainers only - please do not use)],
-[AS_IF([test "x$withval" = "xyes"], [
-    AC_ARG_VAR([SAFECODE_HOME], [set to the safecode base directory])
-    : ${SAFECODE_HOME:=/opt/safecode}
-    LDFLAGS="$LDFLAGS -L${SAFECODE_HOME}/lib"
-    LIBS="$LIBS -lsc_dbg_rt -lpoolalloc_bitmap -lstdc++"
-    CFLAGS="$CFLAGS -fmemsafety"
-  ])
-])
-
-NACL_HOSTNAME="localhost"
-NACL_PATH=libnacl/build/${NACL_HOSTNAME}
-
-AC_SUBST([MAINT])
-AC_SUBST([NACL_PATH])
-AC_SUBST([PROBES_SOURCE])
+AC_CHECK_FUNCS([getpwnam sandbox_init setrlimit putc_unlocked gmtime_r])
+AC_CHECK_FUNCS([sodium_mlock])
 
 dnl Libtool.
 
@@ -387,16 +449,6 @@ LT_CONFIG_LTDL_DIR([libltdl])
 LTDL_INIT
 
 dnl Subconfig.
-
-nx_ac_configure_args=""
-for flag in $ac_configure_args; do
-  case "$flag" in
-    \'--build*) AS_VAR_APPEND([nx_ac_configure_args], [" $flag"]) ;;
-    \'--host*)  AS_VAR_APPEND([nx_ac_configure_args], [" $flag"]) ;;
-    *) ;;
-  esac
-done
-ac_configure_args="$nx_ac_configure_args"
 
 case $host_os in
   cygwin* | mingw* | pw32* | cegcc*) ;;
@@ -408,12 +460,12 @@ ac_configure_args="$ac_configure_args --disable-libevent-install"
 ac_configure_args="$ac_configure_args --disable-openssl"
 ac_configure_args="$ac_configure_args --disable-shared"
 ac_configure_args="$ac_configure_args --enable-function-sections"
-export CC
-export CFLAGS
-export CPP
-export CPPFLAGS
-export LDFLAGS
-export LIBS
+ac_configure_args="$ac_configure_args CC='$CC'"
+ac_configure_args="$ac_configure_args CFLAGS='$CFLAGS'"
+ac_configure_args="$ac_configure_args CPP='$CPP'"
+ac_configure_args="$ac_configure_args CPPFLAGS='$CPPFLAGS'"
+ac_configure_args="$ac_configure_args LDFLAGS='$LDFLAGS'"
+ac_configure_args="$ac_configure_args LIBS='$LIBS'"
 
 dnl Output.
 
@@ -431,20 +483,13 @@ AC_CONFIG_FILES([Makefile
                  src/ext/Makefile
                  src/include/Makefile
                  src/include/dnscrypt/version.h
-                 src/libnacl/Makefile
-                 src/libnacl/tests/Makefile
-                 src/libnacl/okcompilers/c
-                 src/libnacl/okcompilers/do
                  src/plugins/Makefile
                  src/plugins/example/Makefile
-                 src/plugins/example-ldns-forward-after-nxdomain/Makefile
                  src/plugins/example-logging/Makefile
                  src/plugins/example-ldns-aaaa-blocking/Makefile
                  src/plugins/example-ldns-blocking/Makefile
                  src/plugins/example-ldns-opendns-deviceid/Makefile
+                 src/plugins/example-ldns-opendns-set-client-ip/Makefile
                  test/Makefile])
 
 AC_OUTPUT
-
-chmod +x src/libnacl/do
-chmod +x src/libnacl/okcompilers/do

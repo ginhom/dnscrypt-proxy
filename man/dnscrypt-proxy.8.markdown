@@ -11,8 +11,8 @@ dnscrypt-proxy(8) -- A DNSCrypt forwarder
 them using dnscrypt and forwards them to a remote dnscrypt-enabled
 resolver.
 
-Replies from the resolver are expected to be authenticated and
-encrypted or else they will be discarded.
+Replies from the resolver are expected to be authenticated or else
+they will be discarded.
 
 The proxy verifies the replies, decrypts them, and transparently
 forwards them to the local stub resolver.
@@ -49,16 +49,34 @@ ports.
 
   * `-k`, `--provider-key=<key>`: specify the provider public key (see below).
 
+  * `-L`, `--resolvers-list=<file>`: path to the CSV file containing
+    the list of available resolvers, and the parameters to use them.
+
   * `-l`, `--logfile=<file>`: log events to this file instead of the
     standard output.
+
+  * `-m`, `--loglevel=<level>`: don't log events with priority above
+    this level after the service has been started up. Default is the value
+    for `LOG_INFO`.
 
   * `-n`, `--max-active-requests=<count>`: set the maximum number of
     simultaneous active requests. The default value is 250.
 
   * `-p`, `--pidfile=<file>`: write the PID number to a file.
 
+  * `-R`, `--resolver-name=<name>`: name of the resolver to use, from
+    the list of available resolvers (see `-L`).
+
   * `-r`, `--resolver-address=<ip>[:port]`: a DNSCrypt-capable resolver IP
     address with an optional port. The default port is 443.
+
+  * `-t`, `--test=<margin>`: don't actually start the proxy, but check that
+    a valid certificate can be retrieved from the server and that it
+    will remain valid for the next <margin> minutes. The exit code is 0
+    if a valid certificate can be used, 2 if no valid certificates can be used,
+    3 if a timeout occurred, and 4 if a currently valid certificate is
+    going to expire before <margin>. The margin is always specificied in
+    minutes.
 
   * `-u`, `--user=<user name>`: chroot(2) to this user's home directory
     and drop privileges.
@@ -75,13 +93,19 @@ ports.
 A public key is 256-bit long, and it has to be specified as a hexadecimal
 string, with optional columns.
 
-## SIMPLE USAGE EXAMPLE
+## COMMON USAGE EXAMPLE
 
-    $ dnscrypt-proxy --daemonize
+    $ dnscrypt-proxy --daemonize --resolver-name=...
 
-## ADVANCED USAGE EXAMPLE
+The resolver name is the first column (Name) in the CSV file.
 
-    $ dnscrypt-proxy --provider-key=B735:1140:206F:225D:3E2B:D822:D7FD:691E:A1C3:3CC8:D666:8D0C:BE04:BFAB:CA43:FB79 --provider-name=2.dnscrypt-cert.dnscrypt.org. --resolver-address=208.67.220.220:53 --daemonize
+## USAGE EXAMPLE WITH A PRIVATE SERVER
+
+    $ dnscrypt-proxy --daemonize --provider-key=... --provider-name=... --resolver-address=...
+
+## BUGS AND SUPPORT
+
+Please report issues with DNSCrypt itself to http://dnscrypt.org/issues
 
 ## SEE ALSO
 

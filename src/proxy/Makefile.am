@@ -18,6 +18,8 @@ dnscrypt_proxy_SOURCES = \
 	getpwnam.h \
 	logger.c \
 	logger.h \
+	minicsv.c \
+	minicsv.h \
 	options.c \
 	options.h \
 	pathnames.h \
@@ -27,8 +29,6 @@ dnscrypt_proxy_SOURCES = \
 	probes_no_dtrace.h \
 	safe_rw.c \
 	safe_rw.h \
-	salsa20_random.c \
-	salsa20_random.h \
 	sandboxes.c \
 	sandboxes.h \
 	stack_trace.c \
@@ -48,25 +48,19 @@ AM_CFLAGS = @CWFLAGS@
 
 AM_CPPFLAGS = \
 	-I../ext \
-	-I../libevent/include \
-	-I../@NACL_PATH@/include/local
+	-I../libevent-modified/include \
+	-DPKGDATADIR='"${pkgdatadir}"'
 
 dnscrypt_proxy_LDADD = \
-	../libevent/libevent_extra.la \
-	../libevent/libevent_core.la \
-	../@NACL_PATH@/lib/local/libnacl.a
+	../libevent-modified/libevent_extra.la \
+	../libevent-modified/libevent_core.la
 
 dnscrypt_proxy_DEPENDENCIES = \
-	../libevent/libevent_extra.la \
-	../libevent/libevent_core.la \
-	../libnacl/.done
+	../libevent-modified/libevent_extra.la \
+	../libevent-modified/libevent_core.la
 
 BUILT_SOURCES = \
-	../libnacl/.done \
 	probes.h
-
-../libnacl/.done:
-	cd ../libnacl && $(MAKE) $(AM_MAKEFLAGS)
 
 probes.h: @PROBES_SOURCE@
 	cat @PROBES_SOURCE@ > $@
@@ -77,6 +71,13 @@ probes_dnscrypt_proxy.h: probes_dnscrypt_proxy.d
 CLEANFILES = \
 	probes.h \
 	probes_dnscrypt_proxy.h
+
+if HAVE_SYSTEMD
+
+dnscrypt_proxy_CFLAGS = $(SYSTEMD_CFLAGS) $(SYSTEMD_DAEMON_CFLAGS)
+dnscrypt_proxy_LDADD += $(SYSTEMD_LIBS) $(SYSTEMD_DAEMON_LIBS)
+
+endif
 
 if PLUGINS
 

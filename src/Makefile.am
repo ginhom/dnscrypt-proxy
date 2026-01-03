@@ -1,8 +1,7 @@
 
 SUBDIRS = \
 	ext \
-	libevent \
-	libnacl \
+	libevent-modified \
 	proxy \
 	hostip
 

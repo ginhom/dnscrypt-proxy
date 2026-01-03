@@ -1,16 +1,16 @@
+[![Build Status](https://travis-ci.org/jedisct1/dnscrypt-proxy.png?branch=master)](https://travis-ci.org/jedisct1/dnscrypt-proxy?branch=master)
+
 [DNSCrypt](http://dnscrypt.org)
 ===============================
 
-A tool for securing communications between a client and a DNS resolver.
+A protocol for securing communications between a client and a DNS resolver.
 
 Description
 -----------
 
-dnscrypt-proxy provides local service which can be used directly as
-your local resolver or as a DNS forwarder, encrypting and
-authenticating requests using the DNSCrypt protocol and passing them
-to an upstream server, by default OpenDNS who run this on their
-resolvers.
+`dnscrypt-proxy` provides local service which can be used directly as
+your local resolver or as a DNS forwarder, authenticating requests
+using the DNSCrypt protocol and passing them to an upstream server.
 
 The DNSCrypt protocol uses high-speed high-security elliptic-curve
 cryptography and is very similar to [DNSCurve](http://dnscurve.org/),
@@ -22,6 +22,33 @@ network, which is often the weakest point of the chain, against
 man-in-the-middle attacks. It also provides some confidentiality to
 DNS queries.
 
+Download and integrity check
+----------------------------
+
+DNSCrypt can be downloaded here: [dnscrypt download](http://dnscrypt.org)
+
+Note: dnscrypt.org is now blocked by the Great Firewall of China.
+But the site can be accessed at dnscrypt.bit instead. Or if your
+current DNS resolver doesn't support Namecoin yet, the source code can
+also be downloaded on Github, in the "releases" section.
+
+After having downloaded a file, compute its SHA256 digest. For example:
+
+    $ openssl dgst -sha256 dnscrypt-proxy-1.4.3.tar.bz2
+
+Verify this digest against the expected one, that can be retrieved
+using a simple DNS query:
+
+    $ drill -D TXT dnscrypt-proxy-1.4.3.tar.bz2.download.dnscrypt.org
+
+or
+
+    $ dig +dnssec TXT dnscrypt-proxy-1.4.3.tar.bz2.download.dnscrypt.org
+
+If the content of the TXT record doesn't match the SHA256 digest you
+computed, please file a bug report on Github as soon as possible and
+don't go any further.
+
 Installation
 ------------
 
@@ -30,7 +57,20 @@ Bitrig, NetBSD, Dragonfly BSD, FreeBSD, Linux, iOS (requires a
 jailbroken device), Android (requires a rooted device), Solaris
 (SmartOS) and Windows (requires MingW).
 
-Download the [latest version](http://dnscrypt.org) and extract it:
+Install [libsodium](https://github.com/jedisct1/libsodium).
+On Linux, don't forget to run `ldconfig` if you installed it from
+source.
+
+A "minimal" build of libsodium (`--enable-minimal`) works equally well
+as a full build with this proxy.
+
+On Fedora, RHEL and CentOS, you may need to add `/usr/local/lib` to
+the paths the dynamic linker is going to look at. Before issuing
+`ldconfig`, type:
+
+    # echo /usr/local/lib > /etc/ld.so.conf.d/usr_local_lib.conf
+
+Now, download the latest `dnscrypt-proxy` version and extract it:
 
     $ bunzip2 -cd dnscrypt-proxy-*.tar.bz2 | tar xvf -
     $ cd dnscrypt-proxy-*
@@ -42,9 +82,6 @@ Compile and install it using the standard procedure:
 
 Replace `-j2` with whatever number of CPU cores you want to use for the
 compilation process.
-
-Running `make -j2 test` in the `src/libnacl` directory is also highly
-recommended.
 
 The proxy will be installed as `/usr/local/sbin/dnscrypt-proxy` by default.
 
@@ -60,28 +97,41 @@ GUIs for dnscrypt-proxy
 
 If you need a simple graphical user interface in order to start/stop
 the proxy and change your DNS settings, check out the following
-projects:
-
-- [DNSCrypt OSX Client](http://opendns.github.com/dnscrypt-osx-client/):
-A tool to easily use DNSCrypt with OpenDNS, configure plugins and
-define resolvers for specific domains. It has been implemented as a
-collection of shell scripts with a user interface in Objective C.
+project:
 
 - [DNSCrypt WinClient](https://github.com/Noxwizard/dnscrypt-winclient):
 Easily enable/disable DNSCrypt on multiple adapters. Supports
 different ports and protocols, IPv6, parental controls and the proxy
 can act as a gateway service. Windows only, written in .NET.
 
-- [DNSCrypt Win Client](https://github.com/opendns/dnscrypt-win-client):
-Official GUI for Windows, by OpenDNS. Also known as "OpenDNSCrypt".
+- [DNSCrypt Windows Service Manager](http://simonclausen.dk/projects/dnscrypt-winservicemgr/):
+Assists in setting up DNSCrypt as a service, configure it and change network adapter DNS
+settings to use DNSCrypt. It includes the option to use TCP/UDP protocol, IPV4/IPV6
+connectivity, choice of network adapter to configure, as well as configurations for currently
+available DNSCrypt providers.
 
-- dnscrypt-proxy is also available on Cydia, and it can be easily
-enabled using [GuizmoDNS](http://modmyi.com/cydia/com.guizmo.dns).
+- [DNSCrypt OSXClient](https://github.com/alterstep/dnscrypt-osxclient):
+Mac OSX application to control the DNSCrypt Proxy.
 
-Server-side proxy
------------------
+- [DNSCrypt Tools for Linux](http://opendesktop.org/content/show.php/DNScrypt+Tools?content=164488):
+A set of tools for `dnscrypt-proxy`. Features a start and stop button as well as options to enable
+or disable from startup. Developed for Porteus Linux.
 
-[DNSCrypt-Wrapper](https://github.com/Cofyc/dnscrypt-wrapper) is a
+Docker images
+-------------
+
+@mengbo maintains a [dnscrypt-proxy Docker image](https://github.com/mengbo/docker-dnscrypt)
+as well as a [dnscrypt-wrapper Docker image](https://github.com/mengbo/docker-dnscrypt-wrapper).
+
+DNSCrypt-enabled resolvers
+--------------------------
+
+To get started, you can use any of the
+[public DNS resolvers supporting DNSCrypt](https://github.com/jedisct1/dnscrypt-proxy/blob/master/dnscrypt-resolvers.csv).
+
+If you want to add DNSCrypt support to your own public or private
+resolver, check out
+[DNSCrypt-Wrapper](https://github.com/Cofyc/dnscrypt-wrapper), a
 server-side dnscrypt proxy that works with any name resolver.
 
 Usage
@@ -94,11 +144,14 @@ for this user's uid as soon as possible.
 
 The easiest way to start the daemon is:
 
-    # dnscrypt-proxy --daemonize
+    # dnscrypt-proxy --daemonize --resolver-name=<resolver name>
+
+Replace `<resolver name>` with the name of the resolver you want to
+use (the first column in the list of public resolvers).
 
 The proxy will accept incoming requests on 127.0.0.1, tag them with an
-authentication code, forward them to OpenDNS resolvers, and validate
-each answer before passing it to the client.
+authentication code, forward them to the resolver, and validate each
+answer before passing it to the client.
 
 Given such a setup, in order to actually start using DNSCrypt, you
 need to update your `/etc/resolv.conf` file and replace your current
@@ -112,34 +165,49 @@ Other common command-line switches include:
 * `--local-address=<ip>[:port]` in order to locally bind a different IP
 address than 127.0.0.1
 * `--logfile=<file>` in order to write log data to a dedicated file. By
-  default, logs are sent to stdout if the server is running in foreground,
-  and to syslog if it is running in background.
+default, logs are sent to stdout if the server is running in foreground,
+and to syslog if it is running in background.
+* `--loglevel=<level>` if you need less verbosity in log files.
 * `--max-active-requests=<count>` to set the maximum number of active
-  requests. The default value is 250.
-* `--pid-file=<file>` in order to store the PID number to a file.
+requests. The default value is 250.
+* `--pidfile=<file>` in order to store the PID number to a file.
 * `--user=<user name>` in order to chroot()/drop privileges.
+* `--resolvers-list=<file>`: to specity the path to the CSV file containing
+the list of available resolvers, and the parameters to use them.
+* `--test` in order to check that the server-side proxy is properly
+configured and that a valid certificate can be used. This is useful
+for monitoring your own dnscrypt proxy. See the man page for more
+information.
 
-DNSCrypt comes pre-configured for OpenDNS, although the
+The
 `--resolver-address=<ip>[:port]`,
 `--provider-name=<certificate provider FQDN>`
-and `--provider-key=<provider public key>` can be specified in
-order to change the default settings.
+and `--provider-key=<provider public key>` switches can be specified in
+order to use a DNSCrypt-enabled recursive DNS service not listed in
+the configuration file.
+
+Running dnscrypt-proxy using systemd
+------------------------------------
+
+On a system using systemd, and when compiled with `--with-systemd`,
+the proxy can take advantage of systemd's socket activation instead of
+creating the sockets itself. The proxy will also notify systemd on successful
+startup.
+
+Two sockets need to be configured: a UDP socket (`ListenStream`) and a
+TCP socket (`ListenDatagram`) sharing the same port.
+
+The source distribution includes the `dnscrypt-proxy.socket` and
+`dnscrypt-proxy.service` files that can be used as a starting point.
 
 Installation as a service (Windows only)
 ----------------------------------------
 
 The proxy can be installed as a Windows service.
 
-Copy the `dnscrypt-proxy.exe` file to any location, then open a
-terminal and type (eventually with the full path to `dnscrypt-proxy.exe`):
-
-    dnscrypt-proxy.exe --install
-
-It will install a new service named `dnscrypt-proxy`.
-
-After being stopped, the service can be removed with:
-
-    dnscrypt-proxy.exe --uninstall
+See
+[README-WINDOWS.markdown](https://github.com/jedisct1/dnscrypt-proxy/blob/master/README-WINDOWS.markdown)
+for more information on DNSCrypt on Windows.
 
 Using DNSCrypt in combination with a DNS cache
 ----------------------------------------------
@@ -179,7 +247,7 @@ IPv6 support
 IPv6 is fully supported. IPv6 addresses with a port number should be
 specified as [ip]:port
 
-    # dnscrypt-proxy --local-address='[::1]:40' --daemonize
+    # dnscrypt-proxy --local-address='[::1]:40' ...
 
 Queries using nonstandard ports / over TCP
 ------------------------------------------
@@ -192,7 +260,7 @@ As a workaround, the port number can be changed using
 the `--resolver-port=<port>` option. For example, OpenDNS servers
 reply to queries sent to ports 53, 443 and 5353.
 
-By default, dnscrypt-proxy sends outgoing queries to UDP port 443.
+By default, `dnscrypt-proxy` sends outgoing queries to UDP port 443.
 
 In addition, the DNSCrypt proxy can force outgoing queries to be
 sent over TCP. For example, TCP port 443, which is commonly used for
@@ -245,3 +313,63 @@ This tool can be useful for starting some services before
 `dnscrypt-proxy`.
 
 Queries made by `hostip` are not authenticated.
+
+Plugins
+-------
+
+`dnscrypt-proxy` can be extended with plugins. A plugin acts as a
+filter that can locally inspect and modify queries and responses.
+
+The plugin API is documented in the `README-PLUGINS.markdown` file.
+
+Any number of plugins can be combined (chained) by repeating the
+`--plugin` command-line switch.
+
+The default distribution ships with some example plugins:
+
+* `libdcplugin_example_ldns_aaaa_blocking`: Directly return an empty
+response to AAAA queries
+
+Example usage:
+
+    # dnscrypt-proxy ... \
+    --plugin libdcplugin_example_ldns_aaaa_blocking.la
+
+If IPv6 connectivity is not available on your network, this plugin
+avoids waiting for responses about IPv6 addresses from upstream
+resolvers. This can improve your web browsing experience.
+
+* `libdcplugin_example_ldns_blocking`: Block specific domains and IP
+addresses.
+
+This plugin returns a REFUSED response if the query name is in a
+list of blacklisted names, or if at least one of the returned
+IP addresses happens to be in a list of blacklisted IPs.
+
+Recognized switches are:
+
+    --domains=<file>
+    --ips=<file>
+
+A file should list one entry per line.
+
+IPv4 and IPv6 addresses are supported.
+For names, leading and trailing wildcards (`*`) are also supported
+(e.g. `*xxx*`, `*.example.com`, `ads.*`)
+
+    # dnscrypt-proxy ... \
+    --plugin libdcplugin_example,--ips=/etc/blk-ips,--domains=/etc/blk-names
+
+* `libdcplugin_example-logging`: Log client queries
+
+This plugin logs the client queries to the standard output (default)
+or to a file.
+
+    # dnscrypt-proxy ... \
+    --plugin libdcplugin_example_logging,/var/log/dns.log
+
+* Extra plugins
+
+Additional plugins can be found on Github:
+[Masquerade plugin](https://github.com/gchehab/dnscrypt-plugin-masquerade),
+[GeoIP plugin](https://github.com/jedisct1/dnscrypt-plugin-geoip-block).

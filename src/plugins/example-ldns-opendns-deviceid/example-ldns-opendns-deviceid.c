@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+# include <ws2tcpip.h>
+#endif
+
 #include <dnscrypt/plugin.h>
 #include <ldns/ldns.h>
 
@@ -22,17 +26,23 @@ const char *
 dcplugin_long_description(DCPlugin * const dcplugin)
 {
     return
-        "This plugin is only useful when using OpenDNS with specific routers\n"
-        "and enterprise products.\n"
+        "This plugin tags outgoing packets with a 64-bit shared secret key\n"
+        "for the OpenDNS Umbrella Mobility service.\n"
         "\n"
-        "# dnscrypt-proxy --plugin \\\n"
-        "  libdcplugin_example_ldns_opendns_deviceid.la,XXXXXXXXXXXXXXXX";
+        "If you happen to have an OpenDNS Umbrella Mobility account,\n"
+        "your secret key ('device id') can be retrieved with:\n"
+        "\n"
+        "$ dig txt debug.opendns.com\n"
+        "\n"
+        "# env OPENDNS_DEVICE_ID='<device id>' dnscrypt-proxy --plugin \\\n"
+        "  libdcplugin_example_ldns_opendns_deviceid.la";
 }
 
 int
 dcplugin_init(DCPlugin * const dcplugin, int argc, char *argv[])
 {
     char   *device_id;
+    char   *device_id_env;
     char   *edns_hex;
     size_t  edns_hex_size = sizeof EDNS_HEADER EDNS_DEV_ID;
 
@@ -43,13 +53,13 @@ dcplugin_init(DCPlugin * const dcplugin, int argc, char *argv[])
     }
     memcpy(edns_hex, EDNS_HEADER EDNS_DEV_ID, edns_hex_size);
     assert(sizeof EDNS_DEV_ID - 1U == (size_t) 16U);
-    device_id = getenv("OPENDNS_DEVICE_ID");
-    if (argc > 1 && strlen(argv[1]) == (size_t) 16U) {
-        device_id = argv[1];
-    }
+    device_id = device_id_env = getenv("OPENDNS_DEVICE_ID");
     if (device_id != NULL) {
         memcpy(edns_hex + sizeof EDNS_HEADER - (size_t) 1U,
                device_id, sizeof EDNS_DEV_ID);
+    }
+    if (device_id_env != NULL) {
+        memset(device_id_env, 0, strlen(device_id_env));
     }
     return 0;
 }
